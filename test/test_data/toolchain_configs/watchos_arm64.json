@@ -3353,7 +3353,7 @@
           ],
           "env_entries": [
             {
-              "expand_if_available": null,
+              "expand_if_available": "gcov_gcno_file",
               "key": "GCOV_GCNO_FILE",
               "type_name": "env_entry",
               "value": "%{gcov_gcno_file}"
@@ -3686,7 +3686,7 @@
                 "-isysroot",
                 "__BAZEL_XCODE_SDKROOT__",
                 "-F__BAZEL_XCODE_SDKROOT__/System/Library/Frameworks",
-                "-F__BAZEL_XCODE_DEVELOPER_DIR__/Platforms/MacOSX.platform/Developer/Library/Frameworks"
+                "-F__BAZEL_XCODE_DEVELOPER_DIR__/Platforms/WatchSimulator.platform/Developer/Library/Frameworks"
               ],
               "iterate_over": null,
               "type_name": "flag_group"

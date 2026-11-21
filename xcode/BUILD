@@ -1,5 +1,6 @@
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_flag")
+load("//build_settings:build_settings.bzl", "universal_label_flag")
 load("//xcode:xcode_config_resolver.bzl", "xcode_config_resolver")
 
 licenses(["notice"])
@@ -9,6 +10,7 @@ package(
 )
 
 exports_files([
+    "providers.bzli",
     "xcode_configure.bzl",
     "xcode_version_at_least.bzl",
 ])
@@ -33,7 +35,7 @@ bzl_library(
     srcs = ["xcode_config_resolver.bzl"],
     deps = [
         ":providers",
-        "//build_settings",
+        "@bazel_features//:features",
     ],
 )
 
@@ -65,7 +67,7 @@ string_flag(
 )
 
 # TODO (b/469732626) - Rename to version_config once the migration is complete.
-label_flag(
+universal_label_flag(
     name = "starlark_version_config",
     build_setting_default = "@bazel_tools//tools/cpp:host_xcodes",
 )
@@ -80,6 +82,7 @@ xcode_config_resolver(
 bool_flag(
     name = "experimental_prefer_mutual_xcode",
     build_setting_default = True,
+    scope = "universal",
 )
 
 bool_flag(

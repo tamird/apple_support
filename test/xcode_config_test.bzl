@@ -17,12 +17,14 @@
 load("@bazel_features//:features.bzl", "bazel_features")
 load("@bazel_features//private:util.bzl", "ge")
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load("//lib:apple_support.bzl", "apple_support")
 load("//xcode:available_xcodes.bzl", "available_xcodes")
 load(
     "//xcode:providers.bzl",
+    "XcodeVersionInfo",
     "XcodeVersionPropertiesInfo",
 )
-load("//xcode:xcode_config.bzl", "xcode_config")
+load("//xcode:xcode_config.bzl", "detected_xcodes", "xcode_config")
 load("//xcode:xcode_version.bzl", "xcode_version")
 load(":test_helpers.bzl", "FIXTURE_TAGS", "find_action", "make_all_tests")
 
@@ -620,7 +622,9 @@ def _invalid_xcode_from_mutual_throws(namer):
 
 def _invalid_xcode_from_mutual_throws_test_impl(ctx):
     env = analysistest.begin(ctx)
-    asserts.expect_failure(env, "--xcode_version=6 specified, but '6' is not an available Xcode version. Locally available versions: [8.4]. Remotely available versions: [5.1.2, 8.4].")
+    asserts.expect_failure(env, "Xcode 6 was not found.")
+    asserts.expect_failure(env, "Detected locally: 8.4")
+    asserts.expect_failure(env, "Available remotely: 5.1.2, 8.4")
     return analysistest.end(env)
 
 _invalid_xcode_from_mutual_throws_test = analysistest.make(
@@ -757,6 +761,134 @@ def _apple_common_xcode_version_config_constructor_test_impl(ctx):
 
 _apple_common_xcode_version_config_constructor_test = analysistest.make(
     _apple_common_xcode_version_config_constructor_test_impl,
+)
+
+# ------------------------------------------------------------------------------
+
+def _apple_support_platform_and_env_parity(namer):
+    # TODO: Use xcode_config and xcode_version directly after dropping Bazel 7.x support.
+    config_rule = xcode_config if bazel_features.apple.xcode_config_migrated else native.xcode_config
+    version_rule = xcode_version if bazel_features.apple.xcode_config_migrated else native.xcode_version
+    version_rule(
+        name = namer("version"),
+        version = "1.11",
+        default_ios_sdk_version = "101",
+        default_watchos_sdk_version = "1.3",
+        default_tvos_sdk_version = "1.5",
+        default_macos_sdk_version = "1.7",
+        default_visionos_sdk_version = "1.9",
+        tags = FIXTURE_TAGS,
+    )
+    config_rule(
+        name = namer("test"),
+        default = namer("version"),
+        versions = [namer("version")],
+        tags = FIXTURE_TAGS,
+    )
+    config_rule(
+        name = namer("no_xcode"),
+        versions = [],
+        tags = FIXTURE_TAGS,
+    )
+
+    _apple_support_platform_and_env_parity_test(
+        name = "apple_support_platform_and_env_parity",
+        no_xcode_config = namer("no_xcode"),
+        target_under_test = namer("test"),
+    )
+    return ["apple_support_platform_and_env_parity"]
+
+def _apple_support_platform_and_env_parity_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    target_under_test = analysistest.target_under_test(env)
+    xcode_version_info = target_under_test[XcodeVersionInfo]
+
+    asserts.equals(
+        env,
+        dir(apple_common.platform_type),
+        dir(apple_support.platform_type),
+    )
+    for platform_type_name in dir(apple_common.platform_type):
+        # TODO: Remove this method filter after dropping Bazel 7.x support.
+        if platform_type_name in ("to_json", "to_proto"):
+            continue
+        expected_type = getattr(apple_common.platform_type, platform_type_name)
+        actual_type = getattr(apple_support.platform_type, platform_type_name)
+        asserts.equals(env, expected_type, actual_type)
+        asserts.equals(
+            env,
+            str(xcode_version_info.minimum_os_for_platform_type(expected_type)),
+            str(xcode_version_info.minimum_os_for_platform_type(actual_type)),
+        )
+
+    asserts.equals(
+        env,
+        dir(apple_common.platform),
+        dir(apple_support.platform),
+    )
+    for platform_name in dir(apple_common.platform):
+        # TODO: Remove this method filter after dropping Bazel 7.x support.
+        if platform_name in ("to_json", "to_proto"):
+            continue
+        expected_platform = getattr(apple_common.platform, platform_name)
+        actual_platform = getattr(apple_support.platform, platform_name)
+        asserts.equals(env, expected_platform, actual_platform)
+
+        # TODO: Make this assertion unconditional after dropping Bazel 7.x support.
+        if bazel_features.apple.xcode_config_migrated:
+            asserts.equals(env, expected_platform.name, actual_platform.name)
+        asserts.equals(env, expected_platform.name_in_plist, actual_platform.name_in_plist)
+        asserts.equals(env, expected_platform.platform_type, actual_platform.platform_type)
+        asserts.equals(env, expected_platform.is_device, actual_platform.is_device)
+        asserts.equals(
+            env,
+            str(xcode_version_info.sdk_version_for_platform(expected_platform)),
+            str(xcode_version_info.sdk_version_for_platform(actual_platform)),
+        )
+        asserts.equals(
+            env,
+            apple_common.target_apple_env(xcode_version_info, expected_platform),
+            apple_support.target_apple_env(xcode_version_info, actual_platform),
+        )
+
+    asserts.equals(
+        env,
+        apple_common.apple_host_system_env(xcode_version_info),
+        apple_support.apple_host_system_env(xcode_version_info),
+    )
+    asserts.equals(
+        env,
+        {"XCODE_VERSION_OVERRIDE": "1.11"},
+        apple_support.apple_host_system_env(xcode_version_info),
+    )
+
+    asserts.equals(
+        env,
+        {
+            "APPLE_SDK_PLATFORM": "iPhoneSimulator",
+            "APPLE_SDK_VERSION_OVERRIDE": "101.0",
+        },
+        apple_support.target_apple_env(xcode_version_info, apple_support.platform.ios_simulator),
+    )
+
+    no_xcode_version_info = ctx.attr.no_xcode_config[XcodeVersionInfo]
+    asserts.equals(
+        env,
+        apple_common.apple_host_system_env(no_xcode_version_info),
+        apple_support.apple_host_system_env(no_xcode_version_info),
+    )
+    asserts.equals(
+        env,
+        {},
+        apple_support.apple_host_system_env(no_xcode_version_info),
+    )
+
+    return analysistest.end(env)
+
+_apple_support_platform_and_env_parity_test = analysistest.make(
+    _apple_support_platform_and_env_parity_test_impl,
+    attrs = {"no_xcode_config": attr.label(providers = [XcodeVersionInfo])},
 )
 
 # ------------------------------------------------------------------------------
@@ -1174,7 +1306,8 @@ def _invalid_xcode_specified(namer):
 
 def _invalid_xcode_specified_test_impl(ctx):
     env = analysistest.begin(ctx)
-    asserts.expect_failure(env, "--xcode_version=6 specified, but '6' is not an available Xcode version. If you believe you have '6' installed")
+    asserts.expect_failure(env, "Bazel couldn’t match the selected Xcode to this project’s supported versions:")
+    asserts.expect_failure(env, "\n  6\n\n")
     return analysistest.end(env)
 
 _invalid_xcode_specified_test = analysistest.make(
@@ -1188,6 +1321,78 @@ _invalid_xcode_specified_test = analysistest.make(
             "//test:invalid_xcode_specified__foo",
         )),
     },
+    expect_failure = True,
+)
+
+# ------------------------------------------------------------------------------
+
+def _detected_xcode_diagnostics(namer):
+    xcode_version(
+        name = namer("supported"),
+        version = "26.5.0.17F42",
+        aliases = ["17F42"],
+        tags = FIXTURE_TAGS,
+    )
+    tests = []
+    for case, versions, selected, hint in [
+        ("unsupported", ["27.0.27A266a"], "27.0 (build 27A266a)", None),
+        ("normalized_duplicates", ["27.0.27A266a", "27.0.0.27A266a"], "27.0 (build 27A266a)", None),
+        ("ambiguous", ["27.0.27A266a", "27.1.27A266a"], "27A266a", None),
+        ("unknown", ["26.5.17F42"], "27A266a", None),
+        ("empty", [], "27A266a", None),
+        ("custom_hint", ["27.0.27A266a"], "27.0 (build 27A266a)", "Follow https://example.com/xcode\nThen run ./setup-xcode {team}."),
+        ("empty_hint", ["27.0.27A266a"], "27.0 (build 27A266a)", ""),
+    ]:
+        detected_xcodes(
+            name = namer(case + "_detected"),
+            versions = versions,
+            tags = FIXTURE_TAGS,
+        )
+        xcode_config(
+            name = namer(case + "_config"),
+            default = namer(":supported"),
+            versions = [namer(":supported")],
+            detected_versions = namer(":" + case + "_detected"),
+            tags = FIXTURE_TAGS,
+            **({"xcode_selection_hint": hint} if hint != None else {})
+        )
+        name = "detected_xcode_diagnostics_" + case
+        _detected_xcode_diagnostics_test(
+            name = name,
+            target_under_test = namer(":" + case + "_config"),
+            expected_selected = selected,
+            expect_detected = bool(versions),
+            expected_hint = hint if hint != None else "Install a supported Xcode version and select it with",
+            custom_hint = hint != None,
+        )
+        tests.append(name)
+    return tests
+
+def _detected_xcode_diagnostics_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    asserts.expect_failure(env, "Bazel couldn’t match the selected Xcode to this project’s supported versions:")
+    asserts.expect_failure(env, "\n  " + ctx.attr.expected_selected + "\n\n")
+    asserts.expect_failure(env, "26.5 (build 17F42)")
+    errors = "\n".join([cause.message for cause in analysistest.target_under_test(env)[AnalysisFailureInfo].causes.to_list()])
+    if ctx.attr.expected_hint:
+        asserts.expect_failure(env, ctx.attr.expected_hint)
+    if ctx.attr.custom_hint:
+        asserts.false(env, "Install a supported Xcode version and select it with" in errors)
+    if ctx.attr.expect_detected:
+        asserts.expect_failure(env, "Detected locally:")
+    else:
+        asserts.false(env, "Detected locally:" in errors)
+    return analysistest.end(env)
+
+_detected_xcode_diagnostics_test = analysistest.make(
+    _detected_xcode_diagnostics_test_impl,
+    attrs = {
+        "expected_selected": attr.string(),
+        "expect_detected": attr.bool(),
+        "expected_hint": attr.string(),
+        "custom_hint": attr.bool(),
+    },
+    config_settings = {"//command_line_option:xcode_version": "27A266a"},
     expect_failure = True,
 )
 
@@ -1479,7 +1684,7 @@ def _default_ios_sdk_version_test_impl(ctx):
     xcode_version_info = target_under_test[apple_common.XcodeVersionConfig]
 
     asserts.equals(env, "5.1.2", str(xcode_version_info.xcode_version()))
-    asserts.equals(env, "7.1", str(xcode_version_info.sdk_version_for_platform(apple_common.platform.ios_simulator)))
+    asserts.equals(env, "7.1", str(xcode_version_info.sdk_version_for_platform(apple_support.platform.ios_simulator)))
     asserts.equals(env, "unknown", xcode_version_info.availability())
     asserts.true(env, "requires-darwin" in xcode_version_info.execution_info())
     asserts.true(env, "supports-xcode-requirements-set" in xcode_version_info.execution_info())
@@ -1549,11 +1754,24 @@ def _default_sdk_versions_test_impl(ctx):
     xcode_version_info = target_under_test[apple_common.XcodeVersionConfig]
 
     asserts.equals(env, "5.1.2", str(xcode_version_info.xcode_version()))
-    asserts.equals(env, "101", str(xcode_version_info.sdk_version_for_platform(apple_common.platform.ios_simulator)))
-    asserts.equals(env, "102", str(xcode_version_info.sdk_version_for_platform(apple_common.platform.watchos_simulator)))
-    asserts.equals(env, "103", str(xcode_version_info.sdk_version_for_platform(apple_common.platform.tvos_simulator)))
-    asserts.equals(env, "104", str(xcode_version_info.sdk_version_for_platform(apple_common.platform.macos)))
-    asserts.equals(env, "105", str(xcode_version_info.sdk_version_for_platform(apple_common.platform.visionos_simulator)))
+    asserts.equals(env, "101", str(xcode_version_info.sdk_version_for_platform(apple_support.platform.ios_simulator)))
+    asserts.equals(env, "102", str(xcode_version_info.sdk_version_for_platform(apple_support.platform.watchos_simulator)))
+    asserts.equals(env, "103", str(xcode_version_info.sdk_version_for_platform(apple_support.platform.tvos_simulator)))
+    asserts.equals(env, "104", str(xcode_version_info.sdk_version_for_platform(apple_support.platform.macos)))
+    asserts.equals(env, "105", str(xcode_version_info.sdk_version_for_platform(apple_support.platform.visionos_simulator)))
+    asserts.equals(
+        env,
+        apple_common.target_apple_env(xcode_version_info, apple_common.platform.ios_simulator),
+        apple_support.target_apple_env(xcode_version_info, apple_support.platform.ios_simulator),
+    )
+    asserts.equals(
+        env,
+        {
+            "APPLE_SDK_PLATFORM": "iPhoneSimulator",
+            "APPLE_SDK_VERSION_OVERRIDE": "101.0",
+        },
+        apple_support.target_apple_env(xcode_version_info, apple_support.platform.ios_simulator),
+    )
     asserts.equals(env, "unknown", xcode_version_info.availability())
     asserts.true(env, "requires-darwin" in xcode_version_info.execution_info())
     asserts.true(env, "supports-xcode-requirements-set" in xcode_version_info.execution_info())
@@ -1623,11 +1841,11 @@ def _default_sdk_versions_selected_xcode_test_impl(ctx):
     xcode_version_info = target_under_test[apple_common.XcodeVersionConfig]
 
     asserts.equals(env, "6.4", str(xcode_version_info.xcode_version()))
-    asserts.equals(env, "43", str(xcode_version_info.sdk_version_for_platform(apple_common.platform.ios_simulator)))
-    asserts.equals(env, "44", str(xcode_version_info.sdk_version_for_platform(apple_common.platform.watchos_simulator)))
-    asserts.equals(env, "45", str(xcode_version_info.sdk_version_for_platform(apple_common.platform.tvos_simulator)))
-    asserts.equals(env, "46", str(xcode_version_info.sdk_version_for_platform(apple_common.platform.macos)))
-    asserts.equals(env, "47", str(xcode_version_info.sdk_version_for_platform(apple_common.platform.visionos_simulator)))
+    asserts.equals(env, "43", str(xcode_version_info.sdk_version_for_platform(apple_support.platform.ios_simulator)))
+    asserts.equals(env, "44", str(xcode_version_info.sdk_version_for_platform(apple_support.platform.watchos_simulator)))
+    asserts.equals(env, "45", str(xcode_version_info.sdk_version_for_platform(apple_support.platform.tvos_simulator)))
+    asserts.equals(env, "46", str(xcode_version_info.sdk_version_for_platform(apple_support.platform.macos)))
+    asserts.equals(env, "47", str(xcode_version_info.sdk_version_for_platform(apple_support.platform.visionos_simulator)))
     asserts.equals(env, "unknown", xcode_version_info.availability())
     asserts.true(env, "requires-darwin" in xcode_version_info.execution_info())
     asserts.true(env, "supports-xcode-requirements-set" in xcode_version_info.execution_info())
@@ -1644,6 +1862,51 @@ _default_sdk_versions_selected_xcode_test = analysistest.make(
             "//test:default_sdk_versions_selected_xcode__foo",
         )),
         "//command_line_option:xcode_version": "6",
+    },
+)
+
+# ------------------------------------------------------------------------------
+
+def _native_xcode_properties(namer):
+    xcode_config(
+        name = "native_xcode_properties__foo",
+        default = namer(":version512"),
+        versions = [namer(":version512")],
+        tags = FIXTURE_TAGS,
+    )
+    xcode_version(
+        name = namer("version512"),
+        default_ios_sdk_version = "101",
+        version = "5.1.2",
+        tags = FIXTURE_TAGS,
+    )
+
+    _native_xcode_properties_test(
+        name = "native_xcode_properties",
+        target_under_test = "native_xcode_properties__foo",
+    )
+    return ["native_xcode_properties"]
+
+def _native_xcode_properties_test_impl(ctx):
+    env = analysistest.begin(ctx)
+
+    target_under_test = analysistest.target_under_test(env)
+    xcode_properties = target_under_test[apple_common.XcodeProperties]
+
+    asserts.equals(env, "5.1.2", xcode_properties.xcode_version)
+    asserts.equals(env, "101", xcode_properties.default_ios_sdk_version)
+
+    return analysistest.end(env)
+
+_native_xcode_properties_test = analysistest.make(
+    _native_xcode_properties_test_impl,
+    config_settings = {
+        "//command_line_option:xcode_version_config": str(Label(
+            "//test:native_xcode_properties__foo",
+        )),
+        str(Label("//xcode:starlark_version_config")): str(Label(
+            "//test:native_xcode_properties__foo",
+        )),
     },
 )
 
@@ -2184,6 +2447,60 @@ _available_xcodes_mode_with_flag_test = analysistest.make(
 
 # ------------------------------------------------------------------------------
 
+def _xcode_config_resolver_remote_only(namer):
+    _make_xcode_fixtures(
+        namer = namer,
+        xcode_config_name = "xcode_config_resolver_remote_only__xcodes",
+        remote_versions = [
+            struct(name = "remote_version", version = "26.5.0.17F42", aliases = ["17F42"], is_default = True),
+        ],
+        local_versions = [
+            struct(name = "local_version", version = "27.2.0.27B52", is_default = True),
+        ],
+    )
+
+    # Model the generated local configuration: it cannot resolve the requested
+    # remote build and must not be analyzed through the unused Starlark flag.
+    xcode_config(
+        name = "xcode_config_resolver_remote_only__local_xcodes",
+        default = namer(":local_version"),
+        versions = [namer(":local_version")],
+        tags = FIXTURE_TAGS,
+    )
+    _xcode_config_resolver_remote_only_test(
+        name = "xcode_config_resolver_remote_only",
+        target_under_test = "//xcode:version_config",
+    )
+    return ["xcode_config_resolver_remote_only"]
+
+def _xcode_config_resolver_remote_only_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    xcode_version_info = target[apple_common.XcodeVersionConfig]
+    asserts.equals(env, "26.5.0.17F42", str(xcode_version_info.xcode_version()))
+    asserts.equals(env, "26.5.0.17F42", target[XcodeVersionPropertiesInfo].xcode_version)
+    asserts.equals(env, "remote", xcode_version_info.availability())
+    asserts.true(env, "no-local" in xcode_version_info.execution_info())
+    asserts.false(env, "no-remote" in xcode_version_info.execution_info())
+    return analysistest.end(env)
+
+_xcode_config_resolver_remote_only_test = analysistest.make(
+    _xcode_config_resolver_remote_only_test_impl,
+    config_settings = {
+        "//command_line_option:xcode_version": "17F42",
+        "//command_line_option:xcode_version_config": str(Label(
+            "//test:xcode_config_resolver_remote_only__xcodes",
+        )),
+        str(Label("//xcode:starlark_version_config")): str(Label(
+            "//test:xcode_config_resolver_remote_only__local_xcodes",
+        )),
+    } | ({
+        "//command_line_option:incompatible_remove_ctx_apple_fragment": "false",
+    } if ge("10.0.0-pre.20260112.1") else {}),
+)
+
+# ------------------------------------------------------------------------------
+
 def _xcode_config_resolver_with_fragment_removed(namer):
     _make_xcode_fixtures(
         namer = namer,
@@ -2307,7 +2624,7 @@ def _make_xcode_fixtures(
 def xcode_config_test(name):
     make_all_tests(
         name = name,
-        tests = ([
+        tests = [_apple_support_platform_and_env_parity] + (([
             _mutual_and_explicit_xcodes_fails,
             _mutual_and_default_xcodes_fails,
             _no_local_xcodes_fails,
@@ -2327,6 +2644,7 @@ def xcode_config_test(name):
             _valid_alias_dotted_version,
             _valid_alias_nonnumerical,
             _invalid_xcode_specified,
+            _detected_xcode_diagnostics,
             _requires_default,
             _duplicate_aliases_defined_version,
             _duplicate_aliases_within_available_xcodes,
@@ -2346,9 +2664,13 @@ def xcode_config_test(name):
             _available_xcodes_mode_different_alias,
             _available_xcodes_mode_different_alias_fully_specified,
             _available_xcodes_mode_with_flag,
+            _xcode_config_resolver_remote_only,
         ] + ([
             _xcode_config_resolver_with_fragment_removed,
-        ] if _SUPPORTS_INCOMPATIBLE_REMOVE_CTX_APPLE_FRAGMENT else [])) if bazel_features.apple.xcode_config_migrated else [],
+        ] if _SUPPORTS_INCOMPATIBLE_REMOVE_CTX_APPLE_FRAGMENT else []) + ([
+            # TODO: Remove once we no longer support Bazel 8.
+            _native_xcode_properties,
+        ] if getattr(apple_common, "XcodeProperties", None) else [])) if bazel_features.apple.xcode_config_migrated else []),
     )
 
     # TODO: b/311385128 - The following tests from `XcodeConfigTest.java`

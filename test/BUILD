@@ -4,6 +4,7 @@ load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test", "objc_library")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//rules:apple_genrule.bzl", "apple_genrule")
+load("//rules/install_name_tool:install_name_tool.bzl", "install_name_tool")
 load("//xcode:xcode_config.bzl", "xcode_config")
 load(":apple_genrule_tests.bzl", "apple_genrule_test_suite")
 load(":apple_support_test.bzl", "apple_support_test")
@@ -13,12 +14,13 @@ load(":cc_toolchain_forwarder.bzl", "cc_toolchain_forwarder")
 load(":compiling_tests.bzl", "compiling_test_suite")
 load(":coverage_tests.bzl", "coverage_test_suite")
 load(":linking_tests.bzl", "linking_test_suite")
+load(":lipo_test.bzl", "create_from_depset_test", "extract_or_thin_test")
 load(":sanitizer_tests.bzl", "sanitizer_test_suite")
 load(":starlark_apple_binary.bzl", "starlark_apple_binary")
 load(":toolchains_test.bzl", "toolchain_config_test_suite")
 load(":universal_binary_test.bzl", "universal_binary_test")
 load(":xcode_config_test.bzl", "xcode_config_test")
-load(":xcode_support_test.bzl", "xcode_support_test")
+load(":xcode_support_test.bzl", "missing_xcode_version_test", "xcode_support_test")
 load(":xcode_version_at_least_test.bzl", "xcode_version_at_least_test")
 load(":xcode_version_test.bzl", "xcode_version_test")
 
@@ -44,6 +46,12 @@ toolchain_config_test_suite(name = "toolchain_config")
 xcode_config_test(name = "xcode_config_test")
 
 xcode_support_test(name = "xcode_support_test")
+
+create_from_depset_test(name = "lipo_create_from_depset_test")
+
+missing_xcode_version_test(name = "missing_xcode_version_test")
+
+extract_or_thin_test(name = "lipo_extract_or_thin_test")
 
 xcode_version_at_least_test(name = "xcode_version_at_least_test")
 
@@ -82,6 +90,7 @@ bzl_library(
     srcs = glob(["*.bzl"]),
     deps = [
         "//lib:apple_support",
+        "//lib:lipo",
         "//lib:xcode_support",
         "//rules:apple_genrule",
         "//xcode:available_xcodes",
@@ -89,6 +98,7 @@ bzl_library(
         "//xcode:xcode_version",
         "//xcode:xcode_version_at_least",
         "//xcode/private:providers",
+        "@bazel_features//:features",
         "@bazel_skylib//lib:unittest",
     ],
 )
@@ -111,6 +121,37 @@ universal_binary_test(
     ],
     cpu = "darwin_arm64",
     target_under_test = "//test/test_data:multi_arch_cc_binary",
+)
+
+install_name_tool(
+    name = "patched_dylib",
+    testonly = True,
+    src = "//test/test_data:test_dylib",
+    add_rpath = ["CUSTOM_RPATH"],
+    install_name = "CUSTOM_INSTALL_NAME",
+)
+
+sh_test(
+    name = "install_name_tool_test",
+    size = "small",
+    srcs = ["install_name_tool_test.sh"],
+    args = ["$(rootpath :patched_dylib)"],
+    data = [":patched_dylib"],
+)
+
+install_name_tool(
+    name = "patched_dylib_changed_rpath",
+    testonly = True,
+    src = ":patched_dylib",
+    change_rpath = {"CUSTOM_RPATH": "CUSTOM_CHANGED_RPATH"},
+)
+
+sh_test(
+    name = "install_name_tool_rpath_test",
+    size = "small",
+    srcs = ["install_name_tool_rpath_test.sh"],
+    args = ["$(rootpath :patched_dylib_changed_rpath)"],
+    data = [":patched_dylib_changed_rpath"],
 )
 
 cc_binary(

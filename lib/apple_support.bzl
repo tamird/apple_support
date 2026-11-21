@@ -23,7 +23,7 @@ load("@apple_support//lib:apple_support.bzl", "apple_support")
 ```
 """
 
-load("@bazel_skylib//lib:types.bzl", "types")
+load("@bazel_features//:features.bzl", "bazel_features")
 load(
     "//lib:missing_platform_fallback_users.bzl",
     "ALLOWED_USERS_OF_MISSING_PLATFORM_FALLBACK",
@@ -40,6 +40,141 @@ _XCODE_PATH_RESOLVE_LEVEL = struct(
     args = "args",
     args_and_files = "args_and_files",
 )
+
+# Bazel 7 Xcode providers require native platform and platform type values.
+# TODO: Remove these fallbacks when we no longer support Bazel 7.
+# Describes an Apple "platform type", such as iOS, macOS, tvOS, visionOS, or watchOS. This is
+# distinct from a "platform", which is the platform type combined with one or more target
+# environments or architectures.
+_PLATFORM_TYPE = struct(
+    catalyst = "catalyst",
+    ios = "ios",
+    macos = "macos",
+    tvos = "tvos",
+    visionos = "visionos",
+    watchos = "watchos",
+) if bazel_features.apple.xcode_config_migrated else apple_common.platform_type  # TODO: Remove the native fallback after dropping Bazel 7.x support.
+
+def _create_platform(*, name, name_in_plist, platform_type, is_device):
+    return struct(
+        is_device = is_device,
+        name = name,
+        name_in_plist = name_in_plist,
+        platform_type = platform_type,
+    )
+
+# Corresponds to Xcode's notion of a platform as would be found in
+# `Xcode.app/Contents/Developer/Platforms`, representing an Apple platform type combined with a
+# target environment (device or simulator).
+# TODO(b/578425363): Remove `name_in_plist` from `_PLATFORM` and read it from `xcode_sdk_variant`
+# once all Xcode targets populate `xcode_sdk_variant`.
+_PLATFORM = struct(
+    catalyst = _create_platform(
+        name = "catalyst",
+        name_in_plist = "MacOSX",
+        platform_type = _PLATFORM_TYPE.catalyst,
+        is_device = True,
+    ),
+    ios_device = _create_platform(
+        name = "ios_device",
+        name_in_plist = "iPhoneOS",
+        platform_type = _PLATFORM_TYPE.ios,
+        is_device = True,
+    ),
+    ios_simulator = _create_platform(
+        name = "ios_simulator",
+        name_in_plist = "iPhoneSimulator",
+        platform_type = _PLATFORM_TYPE.ios,
+        is_device = False,
+    ),
+    macos = _create_platform(
+        name = "macos",
+        name_in_plist = "MacOSX",
+        platform_type = _PLATFORM_TYPE.macos,
+        is_device = True,
+    ),
+    tvos_device = _create_platform(
+        name = "tvos_device",
+        name_in_plist = "AppleTVOS",
+        platform_type = _PLATFORM_TYPE.tvos,
+        is_device = True,
+    ),
+    tvos_simulator = _create_platform(
+        name = "tvos_simulator",
+        name_in_plist = "AppleTVSimulator",
+        platform_type = _PLATFORM_TYPE.tvos,
+        is_device = False,
+    ),
+    visionos_device = _create_platform(
+        name = "visionos_device",
+        name_in_plist = "XROS",
+        platform_type = _PLATFORM_TYPE.visionos,
+        is_device = True,
+    ),
+    visionos_simulator = _create_platform(
+        name = "visionos_simulator",
+        name_in_plist = "XRSimulator",
+        platform_type = _PLATFORM_TYPE.visionos,
+        is_device = False,
+    ),
+    watchos_device = _create_platform(
+        name = "watchos_device",
+        name_in_plist = "WatchOS",
+        platform_type = _PLATFORM_TYPE.watchos,
+        is_device = True,
+    ),
+    watchos_simulator = _create_platform(
+        name = "watchos_simulator",
+        name_in_plist = "WatchSimulator",
+        platform_type = _PLATFORM_TYPE.watchos,
+        is_device = False,
+    ),
+) if bazel_features.apple.xcode_config_migrated else apple_common.platform  # TODO: Remove the native fallback after dropping Bazel 7.x support.
+
+def _apple_host_system_env(xcode_config):
+    # type: (XcodeVersionConfig | None) -> dict[str, str]
+    """Returns a `dict` of environment variables that are independent of the target platform for actions that build targets on Apple systems.
+
+    To use this helper, pass the `XcodeVersionInfo` provider from the `_xcode_config` attribute
+    added by `apple_support.action_required_attrs()`. Note that `apple_support.run()` and
+    `apple_support.run_shell()` already set these environment variables automatically.
+
+    Args:
+        xcode_config: The `XcodeVersionInfo` provider as found in the current rule or aspect's
+            context. Typically from `ctx.attr._xcode_config[XcodeVersionInfo]`.
+
+    Returns:
+        A `dict` of environment variables to set on Apple host actions.
+    """
+    if not xcode_config or not xcode_config.xcode_version():
+        return {}
+    return {"XCODE_VERSION_OVERRIDE": str(xcode_config.xcode_version())}
+
+def _target_apple_env(xcode_config, platform):
+    """Returns a `dict` of environment variables that should be set for actions that build targets of the given Apple platform.
+
+    To use this helper, pass the `XcodeVersionInfo` provider from the `_xcode_config` attribute
+    added by `apple_support.action_required_attrs()` and a platform struct (such as from
+    `apple_support.platform` or `apple_platform_info.platform`). Note that `apple_support.run()`
+    and `apple_support.run_shell()` already set these environment variables automatically.
+
+    Args:
+        xcode_config: The `XcodeVersionInfo` provider as found in the current rule or aspect's
+            context. Typically from `ctx.attr._xcode_config[XcodeVersionInfo]`.
+        platform: The platform struct (from `apple_support.platform` or
+            `apple_platform_info.platform`) for the target configuration.
+
+    Returns:
+        A `dict` of environment variables (`APPLE_SDK_PLATFORM` and
+        `APPLE_SDK_VERSION_OVERRIDE`) for the target Apple platform.
+    """
+    sdk_version = str(xcode_config.sdk_version_for_platform(platform))
+    if "." not in sdk_version:
+        sdk_version += ".0"
+    return {
+        "APPLE_SDK_PLATFORM": platform.name_in_plist,
+        "APPLE_SDK_VERSION_OVERRIDE": sdk_version,
+    }
 
 _XCODE_PROCESSOR__ARGS = r"""#!/bin/bash
 
@@ -187,6 +322,7 @@ def _platform_frameworks_path_placeholder(
     )
 
 def _sdkroot_path_placeholder():
+    # type: () -> str
     """Returns a placeholder value to be replaced with SDKROOT during action execution.
 
     In order to get this values replaced, you'll need to use the `apple_support.run()` API by
@@ -200,6 +336,7 @@ def _sdkroot_path_placeholder():
     return "__BAZEL_XCODE_SDKROOT__"
 
 def _xcode_path_placeholder():
+    # type: () -> str
     """Returns a placeholder value to be replaced with DEVELOPER_DIR during action execution.
 
     In order to get this values replaced, you'll need to use the `apple_support.run()` API by
@@ -212,14 +349,13 @@ def _xcode_path_placeholder():
     """
     return "__BAZEL_XCODE_DEVELOPER_DIR__"
 
-def _kwargs_for_apple_platform(
+def _set_apple_platform_kwargs(
+        kwargs,
         *,
         xcode_config,
         apple_platform_info = None,
-        apple_fragment = None,
-        **kwargs):
-    """Returns a modified dictionary with required arguments to run on Apple platforms."""
-    processed_args = dict(kwargs)
+        apple_fragment = None):
+    """Updates action keyword arguments with the required Apple environment."""
 
     if apple_platform_info:
         platform = apple_platform_info.platform
@@ -229,33 +365,33 @@ def _kwargs_for_apple_platform(
         fail("Either apple_platform_info or apple_fragment must be provided.")
 
     merged_env = {}
-    original_env = processed_args.get("env")
+    original_env = kwargs.get("env")
     if original_env:
         merged_env.update(original_env)
 
-    if "use_default_shell_env" not in processed_args:
-        processed_args["use_default_shell_env"] = True
+    if "use_default_shell_env" not in kwargs:
+        kwargs["use_default_shell_env"] = True
 
     # Add the environment variables required for DEVELOPER_DIR and SDKROOT last to avoid clients
     # overriding these values.
-    merged_env.update(apple_common.apple_host_system_env(xcode_config))
+    merged_env.update(_apple_host_system_env(xcode_config))
     merged_env.update(
-        apple_common.target_apple_env(xcode_config, platform),
+        _target_apple_env(xcode_config, platform),
     )
 
     merged_execution_requirements = {}
-    original_execution_requirements = processed_args.get("execution_requirements")
+    original_execution_requirements = kwargs.get("execution_requirements")
     if original_execution_requirements:
         merged_execution_requirements.update(original_execution_requirements)
 
     # Add the Xcode execution requirements last to avoid clients overriding these values.
     merged_execution_requirements.update(xcode_config.execution_info())
 
-    processed_args["env"] = merged_env
-    processed_args["execution_requirements"] = merged_execution_requirements
-    return processed_args
+    kwargs["env"] = merged_env
+    kwargs["execution_requirements"] = merged_execution_requirements
 
 def _action_required_attrs():
+    # type: () -> dict[{'_xcode_config': Attribute[Target]}]
     """Returns a dictionary with required attributes for registering actions on Apple platforms.
 
     This method adds private attributes which should not be used outside of the apple_support
@@ -281,6 +417,7 @@ def _action_required_attrs():
     }
 
 def _platform_constraint_attrs():
+    # type: () -> dict[{'_ios_constraint': Attribute[Target], '_macos_constraint': Attribute[Target], '_tvos_constraint': Attribute[Target], '_visionos_constraint': Attribute[Target], '_watchos_constraint': Attribute[Target], '_arm64_constraint': Attribute[Target], '_arm64e_constraint': Attribute[Target], '_arm64_32_constraint': Attribute[Target], '_x86_64_constraint': Attribute[Target], '_pointer_authentication_constraint': Attribute[Target], '_apple_device_constraint': Attribute[Target], '_apple_simulator_constraint': Attribute[Target]}]
     """Returns a dictionary of all known Apple platform constraints that can be resolved.
 
     The returned `dict` can be added to the rule's attributes using a \
@@ -386,17 +523,18 @@ def _run(
     """
 
     if xcode_path_resolve_level == _XCODE_PATH_RESOLVE_LEVEL.none:
-        actions.run(**_kwargs_for_apple_platform(
+        _set_apple_platform_kwargs(
+            kwargs,
             xcode_config = xcode_config,
             apple_platform_info = apple_platform_info,
             apple_fragment = apple_fragment,
-            **kwargs
-        ))
+        )
+        actions.run(**kwargs)
         return
 
     # Since a label/name isn't passed in, use the first output to derive a name
     # that will hopefully be unique.
-    output0 = kwargs.get("outputs")[0]
+    output0 = kwargs["outputs"][0]
     if xcode_path_resolve_level == _XCODE_PATH_RESOLVE_LEVEL.args:
         script = _XCODE_PROCESSOR__ARGS
         suffix = "args"
@@ -410,11 +548,11 @@ def _run(
     ))
     actions.write(processor_script, script, is_executable = True)
 
-    processed_kwargs = _kwargs_for_apple_platform(
+    _set_apple_platform_kwargs(
+        kwargs,
         xcode_config = xcode_config,
         apple_platform_info = apple_platform_info,
         apple_fragment = apple_fragment,
-        **kwargs
     )
 
     all_arguments = []
@@ -424,7 +562,7 @@ def _run(
     # Note: Bounce through an actions.args() incase the executable was a `File`, this allows it
     # to then work within the arguments list.
     executable_args = actions.args()
-    original_executable = processed_kwargs.pop("executable")
+    original_executable = kwargs["executable"]
 
     # actions.run supports multiple executable types. (File; or string; or FilesToRunProvider)
     # If the passed in executable is a FilesToRunProvider, only add the main executable to the
@@ -436,32 +574,30 @@ def _run(
     all_arguments.append(executable_args)
 
     # Append the original arguments to the full list of arguments, after the original executable.
-    original_args_list = processed_kwargs.pop("arguments", [])
+    original_args_list = kwargs.get("arguments", [])
     if not original_args_list:
         fail("Error: Does not make sense to request args processing without any `arguments`.")
     all_arguments.extend(original_args_list)
 
     # We also need to include the user executable in the "tools" argument of the action, since it
     # won't be referenced by "executable" anymore.
-    original_tools = processed_kwargs.pop("tools", None)
-    if types.is_list(original_tools):
-        all_tools = [original_executable] + original_tools
-    elif types.is_depset(original_tools):
-        all_tools = depset([original_executable], transitive = [original_tools])
+    all_tools = []
+    if type(original_executable) != "string":
+        all_tools.append(original_executable)
+
+    original_tools = kwargs.get("tools")
+    if type(original_tools) == "depset":
+        # Top-level depsets can contain providers; a nested depset must contain files.
+        all_tools.extend(original_tools.to_list())
+    elif type(original_tools) in ("list", "tuple"):
+        all_tools.extend(original_tools)
     elif original_tools:
         fail("'tools' argument must be a sequence or depset.")
-    elif not types.is_string(original_executable):
-        # Only add the user_executable to the "tools" list if it's a File, not a string.
-        all_tools = [original_executable]
-    else:
-        all_tools = []
 
-    actions.run(
-        executable = processor_script,
-        arguments = all_arguments,
-        tools = all_tools,
-        **processed_kwargs
-    )
+    kwargs["executable"] = processor_script
+    kwargs["arguments"] = all_arguments
+    kwargs["tools"] = all_tools
+    actions.run(**kwargs)
 
 def _run_shell(
         *,
@@ -496,12 +632,13 @@ def _run_shell(
         **kwargs: See `ctx.actions.run_shell` for the rest of the available arguments.
     """
 
-    actions.run_shell(**_kwargs_for_apple_platform(
+    _set_apple_platform_kwargs(
+        kwargs,
         xcode_config = xcode_config,
         apple_platform_info = apple_platform_info,
         apple_fragment = apple_fragment,
-        **kwargs
-    ))
+    )
+    actions.run_shell(**kwargs)
 
 def _target_arch_from_rule_ctx(
         ctx,
@@ -594,7 +731,7 @@ def _target_os_from_rule_ctx(
     """Returns a `String` representing the target OS based on constraints.
 
     The returned `String` will match an equivalent value from one of the platform definitions in
-    `apple_common.platform_type`, such as `ios` or `macos`.
+    `apple_support.platform_type`, such as `ios` or `macos`.
 
     In order to use `apple_support.target_os_from_rule_ctx()`, you'll need to modify your rule
     definition to add the following:
@@ -616,44 +753,45 @@ def _target_os_from_rule_ctx(
     visionos_constraint = ctx.attr._visionos_constraint[platform_common.ConstraintValueInfo]
     watchos_constraint = ctx.attr._watchos_constraint[platform_common.ConstraintValueInfo]
 
+    # TODO: Remove the str() conversions below after dropping Bazel 7.x support.
     if ctx.target_platform_has_constraint(ios_constraint):
-        return str(apple_common.platform_type.ios)
+        return str(_PLATFORM_TYPE.ios)
     elif ctx.target_platform_has_constraint(macos_constraint):
-        return str(apple_common.platform_type.macos)
+        return str(_PLATFORM_TYPE.macos)
     elif ctx.target_platform_has_constraint(tvos_constraint):
-        return str(apple_common.platform_type.tvos)
+        return str(_PLATFORM_TYPE.tvos)
     elif ctx.target_platform_has_constraint(visionos_constraint):
-        return str(apple_common.platform_type.visionos)
+        return str(_PLATFORM_TYPE.visionos)
     elif ctx.target_platform_has_constraint(watchos_constraint):
-        return str(apple_common.platform_type.watchos)
+        return str(_PLATFORM_TYPE.watchos)
     if not fail_on_missing_constraint:
         return None
     fail("ERROR: A valid Apple platform constraint could not be found from the resolved toolchain.")
 
 def _platform_from_info(*, apple_platform_info):
-    """Returns an apple_common.platform given the contents of an ApplePlatformInfo provider"""
+    """Returns an apple_support.platform given the contents of an ApplePlatformInfo provider"""
     if apple_platform_info.target_os == "ios":
         if apple_platform_info.target_environment == "device":
-            return apple_common.platform.ios_device
+            return _PLATFORM.ios_device
         elif apple_platform_info.target_environment == "simulator":
-            return apple_common.platform.ios_simulator
+            return _PLATFORM.ios_simulator
     elif apple_platform_info.target_os == "macos":
-        return apple_common.platform.macos
+        return _PLATFORM.macos
     elif apple_platform_info.target_os == "tvos":
         if apple_platform_info.target_environment == "device":
-            return apple_common.platform.tvos_device
+            return _PLATFORM.tvos_device
         elif apple_platform_info.target_environment == "simulator":
-            return apple_common.platform.tvos_simulator
+            return _PLATFORM.tvos_simulator
     elif apple_platform_info.target_os == "visionos":
         if apple_platform_info.target_environment == "device":
-            return apple_common.platform.visionos_device
+            return _PLATFORM.visionos_device
         elif apple_platform_info.target_environment == "simulator":
-            return apple_common.platform.visionos_simulator
+            return _PLATFORM.visionos_simulator
     elif apple_platform_info.target_os == "watchos":
         if apple_platform_info.target_environment == "device":
-            return apple_common.platform.watchos_device
+            return _PLATFORM.watchos_device
         elif apple_platform_info.target_environment == "simulator":
-            return apple_common.platform.watchos_simulator
+            return _PLATFORM.watchos_simulator
     else:
         fail("Internal Error: Found unrecognized target os of " + apple_platform_info.target_os)
     fail(
@@ -727,15 +865,19 @@ visionos, watchos) and that it is not accidentally being built with a default co
 
 apple_support = struct(
     action_required_attrs = _action_required_attrs,
+    apple_host_system_env = _apple_host_system_env,
     path_placeholders = struct(
         platform_frameworks = _platform_frameworks_path_placeholder,
         sdkroot = _sdkroot_path_placeholder,
         xcode = _xcode_path_placeholder,
     ),
+    platform = _PLATFORM,
     platform_constraint_attrs = _platform_constraint_attrs,
     platform_info_from_rule_ctx = _platform_info_from_rule_ctx,
+    platform_type = _PLATFORM_TYPE,
     run = _run,
     run_shell = _run_shell,
+    target_apple_env = _target_apple_env,
     target_arch_from_rule_ctx = _target_arch_from_rule_ctx,
     target_environment_from_rule_ctx = _target_environment_from_rule_ctx,
     target_os_from_rule_ctx = _target_os_from_rule_ctx,
