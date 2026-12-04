@@ -5,6 +5,7 @@ load("@bazel_features//:features.bzl", "bazel_features")
 _DISABLE_ENV_VARS = ["BAZEL_NO_APPLE_CPP_TOOLCHAIN", "BAZEL_USE_CPP_ONLY_TOOLCHAIN"]
 
 def _apple_cc_autoconf_toolchains_impl(repository_ctx):
+    # type: (...) -> repo_metadata | None
     disabled_by = [var for var in _DISABLE_ENV_VARS if repository_ctx.os.environ.get(var) == "1"]
     if disabled_by:
         repository_ctx.file("BUILD", "# Apple CC toolchain autoconfiguration was disabled by {} env variable.".format(disabled_by[0]))
@@ -22,6 +23,7 @@ _apple_cc_autoconf_toolchains = repository_rule(
 )
 
 def _empty_repo_impl(repository_ctx):
+    # type: (...) -> repo_metadata | None
     repository_ctx.file("BUILD")
     if hasattr(repository_ctx, "repo_metadata"):
         return repository_ctx.repo_metadata(reproducible = True)
@@ -30,6 +32,7 @@ def _empty_repo_impl(repository_ctx):
 _empty_repo = repository_rule(implementation = _empty_repo_impl)
 
 def _apple_cc_configure_extension_impl(module_ctx):
+    # type: (module_ctx) -> extension_metadata | None
     _apple_cc_autoconf_toolchains(name = "local_config_apple_cc_toolchains")
 
     # Published rules_apple and rules_swift versions still import this name.
