@@ -25,7 +25,7 @@ jobs:
           USE_BAZEL_VERSION: '9.3.0'
         shell: bash
         run: |
-          expected=rules_cc@0.2.26
+          expected=rules_cc@0.2.29
           selected=$(bazelisk mod show_repo rules_cc --output=streamed_jsonproto | jq -r .moduleKey)
           if [[ "$selected" != "$expected" ]]; then
             echo "The advisory annotations cover $expected; Bazel selected $selected." >&2
