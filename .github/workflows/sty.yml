@@ -32,7 +32,7 @@ jobs:
             exit 1
           fi
           cat .github/sty/rules_cc.MODULE.bazel >> MODULE.bazel
-      - uses: tamird/sty@89a5b1fddbf85f941fc660f9a39bd9b78f6ec471
+      - uses: tamird/sty@783eb48526e511d3ebb39141c48593986cee5a84
         with:
           audit-loads: true
           advisory-pathspecs: '*.bzl'
